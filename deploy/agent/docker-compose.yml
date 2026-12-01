@@ -6,7 +6,7 @@
 #
 #   COSMICDUST_SYNC_URL=grpc://control-plane:50051 docker compose -f deploy/agent/docker-compose.yml up -d --build
 #
-# Every cosmicdust-agent flag can be set as COSMICDUST_<FLAG> (README, Configuration).
+# Every cosmicdust-agent flag can be set as COSMICDUST_<FLAG> (docs/reference.md, Configuration).
 
 services:
   cosmicdust-agent:
