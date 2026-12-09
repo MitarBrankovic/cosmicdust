@@ -10,7 +10,7 @@
 //		DataDir:    "/var/lib/cosmicdust",
 //		Docker:     &node.DockerOptions{},
 //		Containerd: &node.ContainerdOptions{},
-//		Sync:       &node.SyncOptions{URL: "nats://control-plane:4222"},
+//		Sync:       &node.SyncOptions{URL: "grpc://control-plane:50051"},
 //	})
 //	if err != nil {
 //		return err
@@ -112,8 +112,8 @@ type Options struct {
 
 // SyncOptions configure sending to the control plane.
 type SyncOptions struct {
-	// URL is the control plane: nats://host:4222 for NATS, the default
-	// transport, or grpc://host:port. Ignored when Transport is set.
+	// URL is the control plane: grpc://host:port, or nats://host:4222 to
+	// send through a NATS server. Ignored when Transport is set.
 	URL string
 
 	// Transport, if set, carries the files and urgent events instead of one

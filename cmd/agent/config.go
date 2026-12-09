@@ -117,7 +117,7 @@ func parseConfig(args []string, lookupEnv func(string) (string, bool), errOut io
 	fs.Var(&cfg.storeQuota, "store-quota", "most the store may hold, WAL included (0: no quota)")
 	fs.StringVar(&cfg.whenFull, "when-full", "evict", "out of room with nothing synced to delete: evict (drop the oldest unsynced logs, each recorded as a logs_dropped event) or block (stop reading)")
 
-	fs.StringVar(&cfg.syncURL, "sync-url", "", "the control plane: nats://host:4222 or grpc://host:port (empty: no sync, the store keeps everything within its quota)")
+	fs.StringVar(&cfg.syncURL, "sync-url", "", "the control plane: grpc://host:port or nats://host:4222 (empty: no sync, the store keeps everything within its quota)")
 	fs.DurationVar(&cfg.syncEvery, "sync-every", 10*time.Second, "send the finished files this often")
 	cfg.syncChunk = 256 << 10
 	fs.Var(&cfg.syncChunk, "sync-chunk-bytes", "a file goes in chunks of this size")
