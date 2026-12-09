@@ -104,8 +104,8 @@ type Codec interface {
 	Decompress(dst, src []byte) ([]byte, error)
 }
 
-// Transport carries files and urgent events to the control plane: NATS by
-// default, gRPC as a second implementation. The sync engine does not know which
+// Transport carries files and urgent events to the control plane: over gRPC,
+// or over NATS as a second implementation. The sync engine does not know which
 // one it has.
 type Transport interface {
 	// Upload sends one file in chunks, resuming after the last acknowledged
