@@ -189,6 +189,10 @@ func (r *reader) Next(buf []cosmicdust.Record) (int, error) {
 			r.stats.truncations.Add(1)
 			r.dec.reset()
 			cur.seek(0)
+			// The first line is a new one: positions from now on must carry
+			// its fingerprint, or a restart would not know the file again
+			// and read everything on disk once more.
+			cur.head, cur.headOK = 0, false
 			continue
 		}
 		return n, nil

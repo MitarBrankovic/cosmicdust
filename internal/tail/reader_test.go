@@ -572,3 +572,25 @@ func TestOpenRejectsWhatIsNotAFile(t *testing.T) {
 
 var _ io.Closer = (*reader)(nil)
 var _ cosmicdust.LogSource = (*Source)(nil)
+
+// A file truncated in place begins again with another first line: positions
+// after the truncation must carry that line's fingerprint, or a restart does
+// not know the file and reads everything still on disk once more.
+func TestResumeAfterTruncation(t *testing.T) {
+	d := newFakeDocker(t, 5)
+	d.write(10)
+	r := open(t, d, &Stats{}, cosmicdust.Position{})
+	expectRange(t, next(t, r), 1, 10)
+	if err := os.Truncate(d.path, 0); err != nil {
+		t.Fatal(err)
+	}
+	d.write(3)
+	recs := next(t, r)
+	expectRange(t, recs, 11, 13)
+	resume := recs[len(recs)-1].Commit
+	_ = r.Close()
+	d.write(2)
+	d.rotate()
+	d.write(4)
+	expectRange(t, next(t, open(t, d, &Stats{}, resume)), 14, 19)
+}
