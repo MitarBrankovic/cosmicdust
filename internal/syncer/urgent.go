@@ -187,13 +187,20 @@ func (u *Urgent) Run(ctx context.Context) error {
 
 // send delivers one event, or gives it up once it has waited MaxAge. The
 // events queued behind it wait meanwhile: what keeps this one from arriving
-// keeps them too.
+// keeps them too. A busy answer is waited out like an outage, for as long as
+// the control plane asks.
 func (u *Urgent) send(ctx context.Context, q queued) {
 	e, b := q.e, u.opts.backoff
 	for attempt := 1; ; attempt++ {
 		actx, cancel := context.WithTimeout(ctx, u.opts.Timeout)
 		ack, err := u.opts.Transport.Urgent(actx, e)
 		cancel()
+		pause := time.Duration(0)
+		if err == nil && ack.Status == cosmicdust.AckBusy {
+			u.m.busy.Inc()
+			pause = spread(ack.RetryAfter)
+			err = busyError{after: ack.RetryAfter, reason: ack.Reason}
+		}
 		if err == nil {
 			switch ack.Status {
 			case cosmicdust.AckStored:
@@ -220,7 +227,10 @@ func (u *Urgent) send(ctx context.Context, q queued) {
 				"attempts", attempt)
 			return
 		}
-		if !retry.Sleep(ctx, jitter(b.Next(time.Now()))) {
+		if pause == 0 {
+			pause = jitter(b.Next(time.Now()))
+		}
+		if !retry.Sleep(ctx, pause) {
 			return
 		}
 	}

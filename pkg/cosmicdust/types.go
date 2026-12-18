@@ -175,13 +175,15 @@ const (
 	AckStored    AckStatus = iota + 1 // stored now
 	AckDuplicate                      // stored before; as good as AckStored for the node
 	AckRejected                       // refused this time, e.g. a CRC mismatch; Reason says why. The data stays and goes again
+	AckBusy                           // the control plane takes nothing new now; the data stays and goes again after RetryAfter
 )
 
 // Ack is the control plane's answer. A node deletes data only after
 // AckStored or AckDuplicate.
 type Ack struct {
-	Status AckStatus
-	Reason string
+	Status     AckStatus
+	Reason     string
+	RetryAfter time.Duration // with AckBusy: how long the control plane asks the node to wait
 }
 
 // Stored reports whether the control plane has the data, so the node may

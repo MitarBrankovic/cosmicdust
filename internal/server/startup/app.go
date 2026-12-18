@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"google.golang.org/grpc"
 
+	"github.com/c12s/cosmicdust/internal/server/admission"
 	"github.com/c12s/cosmicdust/internal/server/archive"
 	"github.com/c12s/cosmicdust/internal/server/configs"
 	"github.com/c12s/cosmicdust/internal/server/es"
@@ -51,6 +52,7 @@ type App struct {
 	indexer  *indexer.Indexer
 	cleaner  *retention.Cleaner
 	query    *query.Service
+	gate     *admission.Gate
 
 	ready  atomic.Bool
 	cancel context.CancelFunc
@@ -135,11 +137,17 @@ func (a *App) Start() (err error) {
 		searcher = client
 	}
 	a.query = query.New(searcher, c.EsIndexPrefix)
+	measure := a.load(dir("archive"), c.DataDir)
+	a.gate = admission.New(admission.Options{MaxUploads: c.MaxUploads, MaxBacklog: c.MaxBacklog, MinFree: c.MinFreeDisk,
+		RetryAfter: c.BusyRetry}, measure)
+	a.gate.Update(measure()) // right from the first probe, also after a restart with a backlog
+	a.receiver.SetAdmission(a.gate)
+	a.spool.SetAdmission(a.gate)
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	if err := metrics.Register(reg, metrics.Parts{Receiver: a.receiver, Spool: a.spool, Archiver: a.archiver,
-		Indexer: a.indexer, Cleaner: a.cleaner, Ledger: a.ledger, Query: a.query}); err != nil {
+		Indexer: a.indexer, Cleaner: a.cleaner, Ledger: a.ledger, Query: a.query, Gate: a.gate}); err != nil {
 		return err
 	}
 
@@ -156,6 +164,7 @@ func (a *App) Start() (err error) {
 		}
 	})
 	a.wg.Go(func() { a.archiver.Run(ctx) })
+	a.wg.Go(func() { a.gate.Run(ctx) })
 	if a.indexer != nil {
 		a.wg.Go(func() { a.indexer.Run(ctx) })
 	}
@@ -182,6 +191,19 @@ func (a *App) Start() (err error) {
 		"elasticsearch", c.EsAddress, "waiting_for_archive", len(a.ledger.PendingArchive()),
 		"waiting_for_index", len(a.ledger.PendingIndex()))
 	return nil
+}
+
+// load is what the admission measures: the bytes received and not archived
+// yet, the archive files and urgent events not indexed yet, and the free
+// space of the data directory's disk. It is called from one goroutine.
+func (a *App) load(archiveRoot, dataDir string) func() admission.Load {
+	sizes := admission.NewSizes(archiveRoot)
+	return func() admission.Load {
+		return admission.Load{
+			Backlog: a.ledger.WaitingBytes() + sizes.Total(a.ledger.PendingIndex()) + a.spool.Backlog(),
+			Free:    admission.FreeBytes(dataDir),
+		}
+	}
 }
 
 func (a *App) startServers(reg *prometheus.Registry) error {

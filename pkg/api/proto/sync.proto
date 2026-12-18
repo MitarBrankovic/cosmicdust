@@ -53,6 +53,14 @@ message Ack {
   bool duplicate = 3; // the receiver already has this file with this content
   bool stored = 4;    // the file is complete and durable on the receiver
   int64 have = 5;     // for a probe: bytes of the file the receiver holds
+
+  // busy: the receiver takes no new upload or event now, because it has
+  // more to process than it allows or too little disk left. The sender keeps
+  // the data and comes back after retry_after_ms. This is the receiver's
+  // backpressure; a sender that does not know the field sees a refusal (ok
+  // is false) and offers the data again later all the same.
+  bool busy = 6;
+  int64 retry_after_ms = 7;
 }
 
 // Event is a lifecycle event sent at once, on its own connection: a container

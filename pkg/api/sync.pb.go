@@ -235,12 +235,19 @@ func (x *Chunk) GetUpload() uint64 {
 
 // Ack answers a probe and every chunk (NATS) or a whole upload (gRPC).
 type Ack struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`          // when not ok: why
-	Duplicate     bool                   `protobuf:"varint,3,opt,name=duplicate,proto3" json:"duplicate,omitempty"` // the receiver already has this file with this content
-	Stored        bool                   `protobuf:"varint,4,opt,name=stored,proto3" json:"stored,omitempty"`       // the file is complete and durable on the receiver
-	Have          int64                  `protobuf:"varint,5,opt,name=have,proto3" json:"have,omitempty"`           // for a probe: bytes of the file the receiver holds
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Ok        bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Error     string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`          // when not ok: why
+	Duplicate bool                   `protobuf:"varint,3,opt,name=duplicate,proto3" json:"duplicate,omitempty"` // the receiver already has this file with this content
+	Stored    bool                   `protobuf:"varint,4,opt,name=stored,proto3" json:"stored,omitempty"`       // the file is complete and durable on the receiver
+	Have      int64                  `protobuf:"varint,5,opt,name=have,proto3" json:"have,omitempty"`           // for a probe: bytes of the file the receiver holds
+	// busy: the receiver takes no new upload or event now, because it has
+	// more to process than it allows or too little disk left. The sender keeps
+	// the data and comes back after retry_after_ms. This is the receiver's
+	// backpressure; a sender that does not know the field sees a refusal (ok
+	// is false) and offers the data again later all the same.
+	Busy          bool  `protobuf:"varint,6,opt,name=busy,proto3" json:"busy,omitempty"`
+	RetryAfterMs  int64 `protobuf:"varint,7,opt,name=retry_after_ms,json=retryAfterMs,proto3" json:"retry_after_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -306,6 +313,20 @@ func (x *Ack) GetStored() bool {
 func (x *Ack) GetHave() int64 {
 	if x != nil {
 		return x.Have
+	}
+	return 0
+}
+
+func (x *Ack) GetBusy() bool {
+	if x != nil {
+		return x.Busy
+	}
+	return false
+}
+
+func (x *Ack) GetRetryAfterMs() int64 {
+	if x != nil {
+		return x.RetryAfterMs
 	}
 	return 0
 }
@@ -484,13 +505,15 @@ const file_sync_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x12\n" +
 	"\x04last\x18\x04 \x01(\bR\x04last\x12\x14\n" +
 	"\x05probe\x18\x05 \x01(\bR\x05probe\x12\x16\n" +
-	"\x06upload\x18\x06 \x01(\x04R\x06upload\"u\n" +
+	"\x06upload\x18\x06 \x01(\x04R\x06upload\"\xaf\x01\n" +
 	"\x03Ack\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x1c\n" +
 	"\tduplicate\x18\x03 \x01(\bR\tduplicate\x12\x16\n" +
 	"\x06stored\x18\x04 \x01(\bR\x06stored\x12\x12\n" +
-	"\x04have\x18\x05 \x01(\x03R\x04have\"\xd9\x02\n" +
+	"\x04have\x18\x05 \x01(\x03R\x04have\x12\x12\n" +
+	"\x04busy\x18\x06 \x01(\bR\x04busy\x12$\n" +
+	"\x0eretry_after_ms\x18\a \x01(\x03R\fretryAfterMs\"\xd9\x02\n" +
 	"\x05Event\x12\x12\n" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12\x0e\n" +
 	"\x02ts\x18\x02 \x01(\x03R\x02ts\x12\x18\n" +

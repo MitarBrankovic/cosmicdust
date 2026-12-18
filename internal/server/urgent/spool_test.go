@@ -96,3 +96,33 @@ func TestSpoolEmptiesWhenDone(t *testing.T) {
 		t.Fatalf("after emptying %v", evs)
 	}
 }
+
+type closed struct{}
+
+func (closed) Event() (bool, string, time.Duration) {
+	return false, "disk nearly full", 2 * time.Second
+}
+
+// An event the admission refuses is answered busy and not kept; one already
+// taken is still a duplicate.
+func TestSpoolAdmission(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ts := time.Now().UnixNano()
+	if ack := s.Add(event("n1", ts)); !ack.Stored {
+		t.Fatalf("first %+v", ack)
+	}
+	s.SetAdmission(closed{})
+	if ack := s.Add(event("n1", ts)); !ack.Duplicate {
+		t.Fatalf("a duplicate while closed %+v", ack)
+	}
+	if ack := s.Add(event("n1", ts+1)); ack.Ok || !ack.Busy || ack.RetryAfterMs != 2000 {
+		t.Fatalf("new while closed %+v", ack)
+	}
+	if s.Stats.Events.Load() != 1 || s.Stats.Busy.Load() != 1 {
+		t.Fatalf("events %d, busy %d", s.Stats.Events.Load(), s.Stats.Busy.Load())
+	}
+}

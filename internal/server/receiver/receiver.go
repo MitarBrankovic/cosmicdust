@@ -38,9 +38,24 @@ type Receiver struct {
 	mu       sync.Mutex
 	partials map[string]*partial
 	owners   map[string]uint64 // the upload attempt a probe handed a file to
+	admit    Admission
 	now      func() time.Time
 
 	Stats Stats
+}
+
+// Admission decides whether a new upload may begin while inProgress others
+// are in progress (admission.Gate).
+type Admission interface {
+	Upload(inProgress int) (ok bool, reason string, retryAfter time.Duration)
+}
+
+// SetAdmission makes every new upload ask a; without it every upload is
+// taken. An upload that broke off and is continued is not new.
+func (r *Receiver) SetAdmission(a Admission) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.admit = a
 }
 
 type partial struct {
@@ -57,6 +72,7 @@ type Stats struct {
 	FilesStored, BytesStored, Duplicates, Conflicts atomic.Int64
 	Resumed, BadOffsets, CRCFailures, Discarded     atomic.Int64
 	Superseded, Refused                             atomic.Int64
+	Busy                                            atomic.Int64 // new uploads refused by the admission
 }
 
 // Open opens the inbox. Parts of uploads a restart cut off are removed, and
@@ -145,6 +161,12 @@ func (r *Receiver) Chunk(c *api.Chunk) *api.Ack {
 		p = nil
 	}
 	if c.Probe {
+		if p == nil && r.owners[rel] == 0 && r.admit != nil {
+			if ok, reason, after := r.admit.Upload(r.inProgress()); !ok {
+				r.Stats.Busy.Add(1)
+				return &api.Ack{Busy: true, RetryAfterMs: after.Milliseconds(), Error: "busy: " + reason}
+			}
+		}
 		if c.Upload != 0 {
 			r.owners[rel] = c.Upload // from now on the file is this attempt's
 		}
@@ -270,11 +292,23 @@ func (r *Receiver) Expire(idle time.Duration) {
 	}
 }
 
-// Uploads is how many uploads are in progress.
+// Uploads is how many uploads are in progress: begun, or let in by a probe
+// and not begun yet.
 func (r *Receiver) Uploads() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.partials)
+	return r.inProgress()
+}
+
+// inProgress is Uploads; r.mu is held.
+func (r *Receiver) inProgress() int {
+	n := len(r.partials)
+	for rel := range r.owners {
+		if r.partials[rel] == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // Close drops the uploads in progress; their senders continue them after a
