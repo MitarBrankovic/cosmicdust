@@ -130,6 +130,8 @@ underscores: `-data-dir` is `COSMICDUST_DATA_DIR`. A flag on the command line wi
 | `-containerd-namespaces` | `moby,default` | Docker's and nerdctl's |
 | `-containerd-reconcile` | `5m` | periodic listing through containerd |
 | `-app-labels` | none | label keys naming the application; else the Compose service, else the image |
+| `-files` | none | plain log files to follow, comma separated: absolute paths with `*`, `?`, `[...]`, each with `=<app>` or the file's name as application, e.g. `/var/log/vm/*.log=edge` |
+| `-files-every` | `10s` | look for files that came or went this often |
 | `-cgroup-root` | `/sys/fs/cgroup` | where the kernel's out-of-memory counters are watched and read |
 | `-snapshot-every` | `10s` | how often the container state is written when it changed |
 | `-poll`, `-poll-max` | `250ms`, `5s` | check a file with recent data / a quiet one this often |
@@ -150,6 +152,25 @@ underscores: `-data-dir` is `COSMICDUST_DATA_DIR`. A flag on the command line wi
 | `-sync-ack-timeout` | `30s` | NATS: the longest wait for the next ack |
 | `-sync-rate` | `0` | cap on file bytes per second; urgent events are never held back |
 | `-sync-urgent` | `separate` | urgent events on their own connection, `shared` with the files, or `off` |
+
+### Plain files
+
+Logs that are not a container's - a program outside any runtime, the console of a virtual machine or a unikernel,
+an extractor that writes what it gathered as lines - are followed with `-files`. Every file a pattern matches is kept
+as a container of runtime `file` that runs while the file exists: named by its path, with an ID from the path, and
+with the pattern's application or the file's name without its extension. It needs no Docker or containerd:
+
+```sh
+cosmicdust-agent -docker=false -containerd=false -files '/var/log/vm/*.log=edge' -sync-url grpc://<server>:50051
+```
+
+Every line is one message, as written (a JSON line stays a line), with the time it was read. A file is read the way
+a container's log is: across rotations by renaming (`name.1`, `name.2`, ...), after a truncation in place, and from
+where it stopped after a restart, each line stored once. Names a rotation gives (`name.1`, `name.2.gz`,
+`name.20261218-093000`) are read as part of their file, not as logs of their own; compressed ones are not read.
+A file that appears is found within `-files-every`, one that goes is read to its end. Lines written to a file
+truncated while the agent was not running may be read again or missed: truncation in place leaves no trace of
+where the agent was.
 
 ### Server
 

@@ -697,7 +697,11 @@ func (t *Tracker) reconcile(ctx context.Context, r listingResult) {
 	t.mu.Unlock()
 	t.flushNotes(ctx)
 	t.m.reconciles.WithLabelValues(r.runtime, "ok").Inc()
-	t.log.Info("reconciled", "runtime", r.runtime, "reason", r.reason, "listed", len(r.l.Containers),
+	level := slog.LevelInfo
+	if r.reason == "periodic" && len(evs) == 0 {
+		level = slog.LevelDebug // the safety net found nothing: files are listed every few seconds
+	}
+	t.log.Log(ctx, level, "reconciled", "runtime", r.runtime, "reason", r.reason, "listed", len(r.l.Containers),
 		"inferred", len(evs), "took", r.took.Round(time.Millisecond))
 }
 

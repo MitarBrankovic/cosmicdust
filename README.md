@@ -3,7 +3,8 @@
 Log collection for containers on edge nodes.
 
 An **agent** on every node follows Docker and containerd, collects the logs of the containers and the events of their
-lifecycle, and keeps them on the node's disk until the control plane has acknowledged them. A **server** on the
+lifecycle, and plain log files if asked to, and keeps them on the node's disk until the control plane has
+acknowledged them. A **server** on the
 control plane receives them, archives them by application, indexes them in Elasticsearch, deletes them after each
 application's retention, and answers queries for them.
 
@@ -78,6 +79,7 @@ The agent takes flags, or the same names in the environment: `-data-dir` is `COS
 | `-sync-url` | none | the server, `grpc://host:port`; without it nothing is sent |
 | `-data-dir` | `/var/lib/cosmicdust` | the node's identity, the write-ahead log and the stored files |
 | `-app-labels` | none | container labels that name the application; else the Compose service, else the image |
+| `-files` | none | plain log files to follow as well, e.g. `/var/log/vm/*.log=edge`: [plain files](docs/reference.md#plain-files) |
 | `-sync-every` | `10s` | how often the finished files are sent |
 | `-store-quota` | `2GiB` | the most the agent keeps on the disk |
 | `-when-full` | `evict` | out of room: drop the oldest unsynced logs and record it, or `block` reading |

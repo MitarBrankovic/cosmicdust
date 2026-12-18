@@ -88,3 +88,35 @@ func TestSize(t *testing.T) {
 		}
 	}
 }
+
+// -files alone is enough to run, from the flag or the environment; each
+// pattern may name its application.
+func TestFiles(t *testing.T) {
+	cfg, err := parseConfig([]string{"-docker=false", "-containerd=false"}, env(map[string]string{
+		"COSMICDUST_FILES": "/var/log/vm/*.log=edge, /var/log/console.log",
+	}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.files) != 2 || cfg.files[0].Glob != "/var/log/vm/*.log" || cfg.files[0].App != "edge" ||
+		cfg.files[1].Glob != "/var/log/console.log" || cfg.files[1].App != "" || cfg.filesEvery != 10*time.Second {
+		t.Fatalf("%+v", cfg.files)
+	}
+	if s := cfg.files.String(); s != "/var/log/vm/*.log=edge,/var/log/console.log" {
+		t.Errorf("String %q", s)
+	}
+	o := nodeOptions(cfg, slog.New(slog.DiscardHandler), nil, nil)
+	if o.Files == nil || len(o.Files.Patterns) != 2 || o.Docker != nil || o.Containerd != nil {
+		t.Fatalf("node options %+v", o)
+	}
+	for name, args := range map[string][]string{
+		"nothing to follow": {"-docker=false", "-containerd=false"},
+		"relative pattern":  {"-files", "logs/*.log"},
+		"bad pattern":       {"-files", "/var/log/[.log"},
+		"no period":         {"-files", "/var/log/a.log", "-files-every", "0s"},
+	} {
+		if _, err := parseConfig(args, env(nil), io.Discard); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

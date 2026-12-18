@@ -1,5 +1,6 @@
 // Package node runs the node side of cosmicdust inside another program: it follows
-// the containers of Docker and containerd, reads their logs, writes lines and
+// the containers of Docker and containerd, and plain log files if asked to,
+// reads their logs, writes lines and
 // lifecycle events to a write-ahead log, turns that into hourly Parquet files
 // on the local disk, and sends them to a control plane, which keeps them once.
 //
@@ -48,6 +49,7 @@ import (
 	"github.com/c12s/cosmicdust/internal/nodeid"
 	"github.com/c12s/cosmicdust/internal/runtime/containerd"
 	"github.com/c12s/cosmicdust/internal/runtime/docker"
+	"github.com/c12s/cosmicdust/internal/runtime/files"
 	"github.com/c12s/cosmicdust/internal/store"
 	"github.com/c12s/cosmicdust/internal/store/wal"
 	"github.com/c12s/cosmicdust/internal/syncer"
@@ -70,9 +72,14 @@ type Options struct {
 	// Docker and Containerd are the runtimes followed; nil leaves one out.
 	// With both, Docker names its containers and knows their log files, and
 	// containerd adds the ones Docker does not run (nerdctl, ctr). At least
-	// one of them, or a Source, is needed.
+	// one of them, Files or a Source is needed.
 	Docker     *DockerOptions
 	Containerd *ContainerdOptions
+
+	// Files are plain log files, each followed as if it were a container: a
+	// program outside any runtime, the console of a virtual machine or a
+	// unikernel, an extractor that writes lines to a file. nil: none.
+	Files *FilesOptions
 
 	// Sources are further runtimes, such as one cosmicdust has no adapter for.
 	Sources []Source
@@ -168,6 +175,31 @@ type ContainerdOptions struct {
 	Reconcile time.Duration
 }
 
+// FilesOptions configure following plain log files. Each file is a container
+// of runtime "file", named by its path, that runs while the file exists; every
+// line is a message, timed when it is read, and the file is followed across
+// rotations by renaming (name.1, name.2, ...) and truncations, each line
+// stored once.
+type FilesOptions struct {
+	// Patterns name the files. At least one.
+	Patterns []FilePattern
+
+	// Every is how often the patterns are listed again, for files that came
+	// or went. Default 10 s.
+	Every time.Duration
+}
+
+// FilePattern names files to follow.
+type FilePattern struct {
+	// Glob is an absolute path, with *, ? and [...] as in filepath.Match.
+	// A name a rotation gives (name.1, name.2.gz) is not a log of its own.
+	Glob string
+
+	// App is the application of the files' lines. Empty: the file's name
+	// without its extension.
+	App string
+}
+
 // Source is a runtime given as a cosmicdust.EventSource.
 type Source struct {
 	cosmicdust.EventSource
@@ -252,8 +284,8 @@ func New(opts Options) (*Node, error) {
 	if opts.DataDir == "" {
 		return nil, errors.New("node: Options.DataDir is empty")
 	}
-	if opts.Docker == nil && opts.Containerd == nil && len(opts.Sources) == 0 {
-		return nil, errors.New("node: no runtime to follow: set Docker, Containerd or Sources")
+	if opts.Docker == nil && opts.Containerd == nil && opts.Files == nil && len(opts.Sources) == 0 {
+		return nil, errors.New("node: nothing to follow: set Docker, Containerd, Files or Sources")
 	}
 	log := opts.Logger
 	if log == nil {
@@ -426,6 +458,17 @@ func (n *Node) sources(opts Options, log *slog.Logger) ([]lifecycle.Source, erro
 		}
 		n.closers = append(n.closers, src.Close)
 		sources = append(sources, lifecycle.Source{EventSource: src, Reconcile: orDefault(c.Reconcile, 5*time.Minute)})
+	}
+	if f := opts.Files; f != nil {
+		patterns := make([]files.Pattern, len(f.Patterns))
+		for i, p := range f.Patterns {
+			patterns[i] = files.Pattern{Glob: p.Glob, App: p.App}
+		}
+		src, err := files.New(files.Options{Patterns: patterns, Logger: log})
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, lifecycle.Source{EventSource: src, Reconcile: orDefault(f.Every, 10*time.Second)})
 	}
 	for i, s := range opts.Sources {
 		if s.EventSource == nil {
