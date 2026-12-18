@@ -15,7 +15,8 @@ import (
 )
 
 // Source opens container logs from the files the runtime writes: json-file
-// (Docker, nerdctl) and CRI (the kubelet). A file is ~2.4x cheaper for the node
+// (Docker, nerdctl) and CRI (the kubelet); and plain files the agent was told
+// to follow, one line a message (raw). A file is ~2.4x cheaper for the node
 // than the Docker API, resumes to the byte, and keeps long lines whole; the
 // FIFO the runtime writes into is not used, because a slow reader there would
 // block the container's writes.
@@ -59,11 +60,11 @@ func NewSource(opts SourceOptions, stats *Stats) *Source {
 
 // ErrUnsupported is returned for a log that is not a file this source reads:
 // another driver (local, journald, ...) or no path yet.
-var ErrUnsupported = errors.New("log is not a json-file or CRI file")
+var ErrUnsupported = errors.New("log is not a json-file, CRI or plain file")
 
 // Readable reports whether Open can read c's log.
 func Readable(c cosmicdust.ContainerRef) bool {
-	return c.LogPath != "" && (c.LogFormat == "json-file" || c.LogFormat == "cri")
+	return c.LogPath != "" && (c.LogFormat == "json-file" || c.LogFormat == "cri" || c.LogFormat == cosmicdust.LogFormatRaw)
 }
 
 // Open starts reading c's log at from, or, with a zero position, at the start
@@ -84,11 +85,13 @@ func (s *Source) open(c cosmicdust.ContainerRef, from cosmicdust.Position) (*rea
 		log:     s.opts.Logger.With("container", short(c.ID), "name", c.Name),
 		now:     time.Now,
 	}
-	asm := newAssembler(s.opts.MaxMessage)
-	if c.LogFormat == "cri" {
-		r.source, r.dec = "file-cri", &criDecoder{asm}
-	} else {
-		r.source, r.dec = "file-json", &jsonFileDecoder{assembler: asm, slow: &s.stats.slowDecodes}
+	switch c.LogFormat {
+	case "cri":
+		r.source, r.dec = "file-cri", &criDecoder{newAssembler(s.opts.MaxMessage)}
+	case cosmicdust.LogFormatRaw:
+		r.source, r.dec = "file-raw", &rawDecoder{limit: s.opts.MaxMessage, now: func() time.Time { return r.now() }}
+	default:
+		r.source, r.dec = "file-json", &jsonFileDecoder{assembler: newAssembler(s.opts.MaxMessage), slow: &s.stats.slowDecodes}
 	}
 	r.plan = plan{path: c.LogPath, buf: s.buf, stats: s.stats,
 		warnLost: func(resume *cosmicdust.Position, remaining int) {

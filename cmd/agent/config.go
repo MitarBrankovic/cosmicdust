@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/c12s/cosmicdust/internal/runtime/files"
+	"github.com/c12s/cosmicdust/pkg/node"
 )
 
 type config struct {
@@ -30,6 +33,8 @@ type config struct {
 	containerdNS        list
 	containerdReconcile time.Duration
 	appLabels           list
+	files               filePatterns
+	filesEvery          time.Duration
 	cgroupRoot          string
 	snapshotEvery       time.Duration
 
@@ -92,6 +97,8 @@ func parseConfig(args []string, lookupEnv func(string) (string, bool), errOut io
 	fs.Var(&cfg.containerdNS, "containerd-namespaces", "containerd namespaces to follow, comma separated")
 	fs.DurationVar(&cfg.containerdReconcile, "containerd-reconcile", 5*time.Minute, "also reconcile with containerd this often (0: only after a connect)")
 	fs.Var(&cfg.appLabels, "app-labels", "container label keys that name the application, comma separated, e.g. org,namespace,app (default: the Compose service, then the image)")
+	fs.Var(&cfg.files, "files", "plain log files to follow, each as if it were a container, comma separated: absolute paths with * ? [...], each with =<app> or the file's name for application, e.g. /var/log/vm/*.log=edge")
+	fs.DurationVar(&cfg.filesEvery, "files-every", 10*time.Second, "look for files that came or went this often")
 	fs.StringVar(&cfg.cgroupRoot, "cgroup-root", "/sys/fs/cgroup", "cgroup v2 root, for the kernel's OOM counters (empty: no check)")
 	fs.DurationVar(&cfg.snapshotEvery, "snapshot-every", 10*time.Second, "write the container state to <data-dir> this often when it changed")
 
@@ -140,8 +147,11 @@ func parseConfig(args []string, lookupEnv func(string) (string, bool), errOut io
 	if cfg.dataDir == "" {
 		return cfg, errors.New("-data-dir is empty")
 	}
-	if !cfg.docker && !cfg.containerd {
-		return cfg, errors.New("neither -docker nor -containerd: nothing to follow")
+	if !cfg.docker && !cfg.containerd && len(cfg.files) == 0 {
+		return cfg, errors.New("neither -docker, -containerd nor -files: nothing to follow")
+	}
+	if cfg.filesEvery <= 0 {
+		return cfg, errors.New("-files-every must be positive")
 	}
 	if cfg.whenFull != "evict" && cfg.whenFull != "block" {
 		return cfg, fmt.Errorf("-when-full: %q is neither evict nor block", cfg.whenFull)
@@ -171,6 +181,34 @@ func (l *list) Set(v string) error {
 }
 
 func (l list) String() string { return strings.Join(l, ",") }
+
+// filePatterns is -files: comma-separated <glob>[=<app>], checked as set.
+type filePatterns []node.FilePattern
+
+func (f *filePatterns) Set(v string) error {
+	*f = nil
+	var l list
+	_ = l.Set(v)
+	for _, s := range l {
+		p, err := files.ParsePattern(s)
+		if err != nil {
+			return err
+		}
+		*f = append(*f, node.FilePattern{Glob: p.Glob, App: p.App})
+	}
+	return nil
+}
+
+func (f filePatterns) String() string {
+	parts := make([]string, len(f))
+	for i, p := range f {
+		parts[i] = p.Glob
+		if p.App != "" {
+			parts[i] += "=" + p.App
+		}
+	}
+	return strings.Join(parts, ",")
+}
 
 // fromEnv sets every flag not given on the command line from its environment
 // variable, if that is set.

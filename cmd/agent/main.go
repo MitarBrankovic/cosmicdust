@@ -127,6 +127,9 @@ func nodeOptions(cfg config, log *slog.Logger, reg prometheus.Registerer, endpoi
 			Reconcile:  off(cfg.containerdReconcile),
 		}
 	}
+	if len(cfg.files) > 0 {
+		o.Files = &node.FilesOptions{Patterns: cfg.files, Every: cfg.filesEvery}
+	}
 	return o
 }
 
