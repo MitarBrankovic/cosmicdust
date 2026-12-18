@@ -83,7 +83,9 @@ func (e *Engine) Name() string { return "sync" }
 // waiting for the next interval, so a dead control plane is not hammered.
 // A transport that says when its connection is up again (cosmicdust.Reconnector)
 // ends the wait: the backlog goes at once, not up to a minute later. An
-// upload cut by the stop is continued after the next start.
+// upload cut by the stop is continued after the next start. A control plane
+// that answers busy ends the round too, and the next one starts when it
+// asked: the files wait on the node, within the store's quota.
 func (e *Engine) Run(ctx context.Context) error {
 	var up <-chan struct{}
 	if r, ok := e.opts.Transport.(cosmicdust.Reconnector); ok {
@@ -91,7 +93,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	b := e.opts.Backoff
 	wait := e.opts.Every
-	failing := false
+	failing, busy := false, false
 	for {
 		select {
 		case <-ctx.Done():
@@ -110,6 +112,23 @@ func (e *Engine) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		var be busyError
+		if errors.As(err, &be) {
+			// An answer, not a failure: the connection works, so no backoff.
+			wait = spread(be.after)
+			level := slog.LevelDebug
+			if !busy {
+				level = slog.LevelInfo
+			}
+			e.log.Log(ctx, level, "the control plane is busy; the files wait on the node", "reason", be.reason,
+				"retry_in", wait.Round(time.Millisecond))
+			failing, busy, b = false, true, e.opts.Backoff
+			continue
+		}
+		if busy && err == nil {
+			e.log.Info("the control plane takes files again")
+		}
+		busy = false
 		if failing = err != nil; failing {
 			wait = jitter(b.Next(time.Now()))
 			e.log.Warn("sync round failed", "err", err, "retry_in", wait.Round(time.Millisecond))
@@ -117,6 +136,32 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 		b, wait = e.opts.Backoff, e.opts.Every
 	}
+}
+
+// busyError ends a round: the control plane asked the node to wait.
+type busyError struct {
+	after  time.Duration
+	reason string
+}
+
+func (e busyError) Error() string { return "the control plane is busy: " + e.reason }
+
+// The wait after a busy answer: what the control plane asked, within limits a
+// control plane that asks nothing or nonsense cannot move.
+const (
+	busyDefault = 5 * time.Second
+	busyMin     = time.Second
+	busyMax     = 5 * time.Minute
+)
+
+// spread is the wait after a busy answer: at least what was asked, and up to
+// half again, so that nodes refused together do not come back together.
+func spread(d time.Duration) time.Duration {
+	if d <= 0 {
+		d = busyDefault
+	}
+	d = min(max(d, busyMin), busyMax)
+	return d + time.Duration(rand.Int64N(int64(d/2)+1))
 }
 
 // jitter spreads d over its upper half, so that nodes cut off together do not
@@ -129,8 +174,9 @@ func jitter(d time.Duration) time.Duration {
 }
 
 // round sends every unsynced file once, oldest first. A failure to reach the
-// control plane ends it: the files after it wait for the retry. A file the
-// control plane refuses does not: it stays unsynced, and the others go on.
+// control plane ends it: the files after it wait for the retry; so does a
+// busy answer. A file the control plane refuses does not: it stays unsynced,
+// and the others go on.
 func (e *Engine) round(ctx context.Context) error {
 	start := time.Now()
 	defer func() { e.m.rounds.Inc(); e.m.roundSeconds.Observe(time.Since(start).Seconds()) }()
@@ -168,6 +214,10 @@ func (e *Engine) send(ctx context.Context, ref cosmicdust.FileRef) error {
 	}
 	if err := done(ack); err != nil {
 		return err // the answer could not be recorded: the file goes again, and is a duplicate
+	}
+	if ack.Status == cosmicdust.AckBusy {
+		e.m.files.WithLabelValues("busy").Inc()
+		return busyError{after: ack.RetryAfter, reason: ack.Reason}
 	}
 	e.m.uploadSeconds.Observe(time.Since(start).Seconds())
 	switch ack.Status {

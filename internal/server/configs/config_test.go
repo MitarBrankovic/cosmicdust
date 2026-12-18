@@ -94,3 +94,41 @@ func TestEnvNeedsSomethingToReceiveOn(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestSizes(t *testing.T) {
+	for in, want := range map[string]int64{"1GiB": 1 << 30, "512 MiB": 512 << 20, "4KiB": 4 << 10, "100B": 100, "0": 0, "7": 7} {
+		if n, err := ParseSize(in); err != nil || n != want {
+			t.Errorf("%q: %d %v", in, n, err)
+		}
+	}
+	for _, bad := range []string{"", "-1", "1GB", "x", "9999999999GiB"} {
+		if _, err := ParseSize(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestBackpressureFromEnv(t *testing.T) {
+	t.Setenv("GRPC_ADDRESS", ":0")
+	c, err := NewFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxUploads != 64 || c.MaxBacklog != 1<<30 || c.MinFreeDisk != 1<<30 || c.BusyRetry != 5*time.Second {
+		t.Fatalf("defaults %+v", c)
+	}
+	t.Setenv("MAX_UPLOADS", "0")
+	t.Setenv("MAX_BACKLOG", "16MiB")
+	t.Setenv("MIN_FREE_DISK", "0")
+	t.Setenv("BUSY_RETRY", "2s")
+	if c, err = NewFromEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxUploads != 0 || c.MaxBacklog != 16<<20 || c.MinFreeDisk != 0 || c.BusyRetry != 2*time.Second {
+		t.Fatalf("set %+v", c)
+	}
+	t.Setenv("MAX_UPLOADS", "-3")
+	if _, err := NewFromEnv(); err == nil {
+		t.Fatal("a negative MAX_UPLOADS accepted")
+	}
+}

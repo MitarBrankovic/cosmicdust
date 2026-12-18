@@ -41,6 +41,7 @@ type Receiver struct {
 	events   map[string]bool
 	evf      *os.File
 	filesLog *os.File
+	busy     atomic.Int64 // retry-after in milliseconds while busy; 0: not busy
 	now      func() time.Time
 
 	Stats Stats
@@ -105,6 +106,11 @@ func Open(dir string) (*Receiver, error) {
 	}
 	return r, nil
 }
+
+// SetBusy makes the receiver answer every new upload and urgent event busy,
+// asking the sender to come back after retryAfter; 0 ends it. Uploads under
+// way go on.
+func (r *Receiver) SetBusy(retryAfter time.Duration) { r.busy.Store(retryAfter.Milliseconds()) }
 
 // Known reports how many files the receiver holds.
 func (r *Receiver) Known() int {
@@ -174,6 +180,9 @@ func (r *Receiver) Chunk(c *api.Chunk) *api.Ack {
 		p = nil
 	}
 	if c.Probe {
+		if after := r.busy.Load(); after > 0 && p == nil {
+			return &api.Ack{Busy: true, RetryAfterMs: after, Error: "busy: told so"}
+		}
 		if c.Upload != 0 {
 			r.owners[rel] = c.Upload // from now on the file is this attempt's
 		}
@@ -332,6 +341,9 @@ func (r *Receiver) Event(e *api.Event) *api.Ack {
 	if r.events[k] {
 		r.Stats.EventsDuplicate.Add(1)
 		return &api.Ack{Ok: true, Duplicate: true}
+	}
+	if after := r.busy.Load(); after > 0 {
+		return &api.Ack{Busy: true, RetryAfterMs: after, Error: "busy: told so"}
 	}
 	b, err := json.Marshal(storedEvent{ReceivedAt: r.now().UTC(), Event: e})
 	if err != nil {

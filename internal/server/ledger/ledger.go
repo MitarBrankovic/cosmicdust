@@ -68,6 +68,7 @@ type Ledger struct {
 	seq     uint64
 	pending map[string]uint64 // archive files not yet in the index, by order of archiving
 	pseq    uint64
+	waiting int64 // bytes of the received files not archived yet
 
 	now        func() time.Time
 	sync       func(*os.File) error // fsync; tests that are not about durability skip it
@@ -123,9 +124,16 @@ func (l *Ledger) apply(e entry) {
 	switch e.Op {
 	case opReceived:
 		l.seq++
+		if old := l.files[e.File]; old != nil && !old.archived {
+			l.waiting -= old.id.Size // received again with other content before it was archived
+		}
 		l.files[e.File] = &file{id: FileID{Size: e.Size, CRC: e.CRC}, at: e.At, seq: l.seq}
+		l.waiting += e.Size
 	case opArchived:
 		if f := l.files[e.File]; f != nil {
+			if !f.archived {
+				l.waiting -= f.id.Size
+			}
 			f.archived = true
 		}
 		for _, o := range e.Outputs {
@@ -205,6 +213,14 @@ func (l *Ledger) PendingArchive() []string {
 	}
 	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(l.files[a].seq, l.files[b].seq) })
 	return out
+}
+
+// WaitingBytes is how many bytes of received files wait for the archive,
+// without listing them.
+func (l *Ledger) WaitingBytes() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.waiting
 }
 
 // PendingIndex lists the archive files not in the index yet, in the order

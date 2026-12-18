@@ -8,6 +8,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/c12s/cosmicdust/internal/server/admission"
 	"github.com/c12s/cosmicdust/internal/server/archive"
 	"github.com/c12s/cosmicdust/internal/server/indexer"
 	"github.com/c12s/cosmicdust/internal/server/ledger"
@@ -27,6 +28,7 @@ type Parts struct {
 	Cleaner  *retention.Cleaner
 	Ledger   *ledger.Ledger
 	Query    *query.Service
+	Gate     *admission.Gate
 }
 
 const namespace = "cosmicdust_server"
@@ -52,7 +54,30 @@ func Register(reg prometheus.Registerer, p Parts) error {
 	counter("chunks_refused_total", "Chunks refused, by reason.", &r.Superseded, prometheus.Labels{"reason": "superseded"})
 	counter("chunks_refused_total", "Chunks refused, by reason.", &r.Refused, prometheus.Labels{"reason": "reference"})
 	counter("files_crc_failures_total", "Files whose size or CRC differed from what their sender declared.", &r.CRCFailures, nil)
-	gauge("uploads_in_progress", "Uploads begun and not finished.", func() float64 { return float64(p.Receiver.Uploads()) })
+	gauge("uploads_in_progress", "Uploads begun, or let in and not begun yet, and not finished.", func() float64 { return float64(p.Receiver.Uploads()) })
+
+	if g := p.Gate; g != nil {
+		st := &g.Stats
+		help := "New uploads answered busy, by reason: disk (nearly full), backlog (too much waiting for the archive and the index) or uploads (too many in progress)."
+		counter("uploads_busy_total", help, &st.Disk, prometheus.Labels{"reason": "disk"})
+		counter("uploads_busy_total", help, &st.Backlog, prometheus.Labels{"reason": "backlog"})
+		counter("uploads_busy_total", help, &st.Uploads, prometheus.Labels{"reason": "uploads"})
+		counter("urgent_events_busy_total", "Urgent events answered busy: the disk was nearly full.", &st.Events, nil)
+		gauge("busy", "1 while new uploads are answered busy whatever their number: backlog or disk.", func() float64 {
+			if closed, _ := g.Closed(); closed {
+				return 1
+			}
+			return 0
+		})
+		gauge("backlog_bytes", "Bytes waiting for the archive and the index, as last measured for the admission.", func() float64 {
+			_, l := g.Closed()
+			return float64(l.Backlog)
+		})
+		gauge("disk_free_bytes", "Free space of the data directory's disk, as last measured; -1 unknown.", func() float64 {
+			_, l := g.Closed()
+			return float64(l.Free)
+		})
+	}
 
 	s := &p.Spool.Stats
 	counter("urgent_events_total", "Urgent events received.", &s.Events, nil)

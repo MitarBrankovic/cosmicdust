@@ -31,6 +31,13 @@ if [ -z "${STORE_QUOTA:-}" ]; then
 	STORE_QUOTA=512KiB
 	[ -z "$REPLAY" ] || STORE_QUOTA=1MiB
 fi
+# An overloaded server: what it lets wait for its index before it answers the
+# nodes busy - less than the load brings while the index stops.
+: "${OVERLOAD_BACKLOG:=256KiB}"
+
+# Environment of the server beyond what server_start sets, as NAME=value: a
+# scenario's own settings.
+SERVER_ENV=()
 
 : "${ES_PORT:=19200}" "${ES_VERSION:=9.5.5}"
 : "${GRPC_PORT:=50071}" "${HTTP_PORT:=18071}" "${NODE_PORT_BASE:=21000}"
@@ -165,8 +172,8 @@ server_start() { # <run directory> <index prefix>
 			sleep 0.1
 		done
 	fi
-	DATA_DIR="$1/server" GRPC_ADDRESS="0.0.0.0:$GRPC_PORT" HTTP_ADDRESS="127.0.0.1:$HTTP_PORT" NATS_ADDRESS="$nats" \
-		ES_ADDRESS="$ES_ADDRESS" ES_INDEX_PREFIX="$2" ES_REPLICAS=0 COMPACT_EVERY=0 \
+	env DATA_DIR="$1/server" GRPC_ADDRESS="0.0.0.0:$GRPC_PORT" HTTP_ADDRESS="127.0.0.1:$HTTP_PORT" NATS_ADDRESS="$nats" \
+		ES_ADDRESS="$ES_ADDRESS" ES_INDEX_PREFIX="$2" ES_REPLICAS=0 COMPACT_EVERY=0 "${SERVER_ENV[@]}" \
 		"$BIN/cosmicdust-server" >>"$1/server.log" 2>&1 &
 	SERVER_PID=$!
 	for i in $(seq 1 50); do

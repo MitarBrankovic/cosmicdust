@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,6 +33,13 @@ type Config struct {
 	CompactAfter  time.Duration // COMPACT_AFTER: merge an application's hour of the archive once it ended this long ago; default 2h
 	CompactEvery  time.Duration // COMPACT_EVERY: how often the archive is looked at for hours to merge; default 10m, 0: never
 	LogLevel      string        // LOG_LEVEL: debug, info, warn or error; default info
+
+	// Backpressure: while a limit is reached, new uploads are answered busy
+	// and their senders come back after BusyRetry. 0: no limit.
+	MaxUploads  int           // MAX_UPLOADS: uploads in progress at once; default 64
+	MaxBacklog  int64         // MAX_BACKLOG: bytes waiting for the archive and the index, e.g. 1GiB (default)
+	MinFreeDisk int64         // MIN_FREE_DISK: free space the data directory keeps, default 1GiB; under it urgent events are refused too
+	BusyRetry   time.Duration // BUSY_RETRY: how long a refused node is asked to wait, default 5s
 
 	Retention *Retention
 }
@@ -72,6 +80,18 @@ func NewFromEnv() (*Config, error) {
 	if c.CleanupEvery, err = ParseDuration(env("CLEANUP_EVERY", "1h")); err != nil {
 		errs = append(errs, fmt.Errorf("CLEANUP_EVERY: %w", err))
 	}
+	if c.MaxUploads, err = strconv.Atoi(env("MAX_UPLOADS", "64")); err != nil || c.MaxUploads < 0 {
+		errs = append(errs, fmt.Errorf("MAX_UPLOADS: %q is not a count", env("MAX_UPLOADS", "64")))
+	}
+	if c.MaxBacklog, err = ParseSize(env("MAX_BACKLOG", "1GiB")); err != nil {
+		errs = append(errs, fmt.Errorf("MAX_BACKLOG: %w", err))
+	}
+	if c.MinFreeDisk, err = ParseSize(env("MIN_FREE_DISK", "1GiB")); err != nil {
+		errs = append(errs, fmt.Errorf("MIN_FREE_DISK: %w", err))
+	}
+	if c.BusyRetry, err = ParseDuration(env("BUSY_RETRY", "5s")); err != nil {
+		errs = append(errs, fmt.Errorf("BUSY_RETRY: %w", err))
+	}
 	c.Retention = DefaultRetention()
 	if c.RetentionFile != "" {
 		if c.Retention, err = LoadRetention(c.RetentionFile); err != nil {
@@ -82,6 +102,28 @@ func NewFromEnv() (*Config, error) {
 		errs = append(errs, errors.New("neither NATS_ADDRESS nor GRPC_ADDRESS: nothing to receive on"))
 	}
 	return c, errors.Join(errs...)
+}
+
+var sizeUnits = []struct {
+	suffix string
+	mult   int64
+}{{"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}, {"B", 1}}
+
+// ParseSize reads a byte count written as a plain number or with a binary
+// suffix, the way GOMEMLIMIT is written: 1GiB, 512MiB, 4096.
+func ParseSize(s string) (int64, error) {
+	v, mult := strings.TrimSpace(s), int64(1)
+	for _, u := range sizeUnits {
+		if rest, ok := strings.CutSuffix(v, u.suffix); ok {
+			v, mult = strings.TrimSpace(rest), u.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 || n > (1<<63-1)/mult {
+		return 0, fmt.Errorf("%q is not a size like 1GiB", s)
+	}
+	return n * mult, nil
 }
 
 func env(key, def string) string {

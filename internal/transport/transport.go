@@ -156,6 +156,13 @@ func ackOf(a *api.Ack) cosmicdust.Ack {
 		return cosmicdust.Ack{Status: cosmicdust.AckStored}
 	}
 	reason := a.GetError()
+	if a.GetBusy() {
+		if reason == "" {
+			reason = "busy"
+		}
+		return cosmicdust.Ack{Status: cosmicdust.AckBusy, Reason: reason,
+			RetryAfter: time.Duration(max(a.GetRetryAfterMs(), 0)) * time.Millisecond}
+	}
 	if reason == "" {
 		reason = "refused without a reason"
 	}
