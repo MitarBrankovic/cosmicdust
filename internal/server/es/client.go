@@ -152,6 +152,12 @@ func (c *Client) PutLifecycle(ctx context.Context, name string, retention time.D
 		map[string]string{"data_retention": FormatDuration(retention)})
 }
 
+// PutMapping adds fields to the mapping of an index or a data stream, every
+// backing index of the stream included.
+func (c *Client) PutMapping(ctx context.Context, target string, properties map[string]any) error {
+	return c.put(ctx, "/"+url.PathEscape(target)+"/_mapping", map[string]any{"properties": properties})
+}
+
 // DataStream is a data stream as Elasticsearch describes it.
 type DataStream struct {
 	Name      string `json:"name"`
