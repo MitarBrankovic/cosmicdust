@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"hash/fnv"
+	"io"
 	"strings"
 	"time"
 
@@ -109,6 +111,8 @@ type logDoc struct {
 	Offset      int64  `json:"offset"`
 	Parts       int32  `json:"parts,omitempty"`
 	Truncated   bool   `json:"truncated,omitempty"`
+
+	Fields json.RawMessage `json:"fields,omitempty"` // the line, if it is a JSON object
 }
 
 func timestamp(t time.Time) string {
@@ -122,7 +126,85 @@ func logDocOf(r *store.LogRow) logDoc {
 	return logDoc{Timestamp: timestamp(r.TS), ReadAt: timestamp(r.ReadAt), Node: r.Node, App: r.App,
 		ContainerID: r.ContainerID, Name: r.Name, Image: r.Image, Stream: r.Stream, State: r.State, Epoch: r.Epoch,
 		Source: r.Source, Message: r.Line, Inode: r.Inode, Head: r.Head, Offset: r.Offset, Parts: r.Parts,
-		Truncated: r.Truncated}
+		Truncated: r.Truncated, Fields: jsonFields(r.Line)}
+}
+
+// A line that is a JSON object - what a program writes when it logs in JSON,
+// raw or in a container's log - is also indexed by its keys, as one flattened
+// field: fields.level: error finds it. The line stays the message as it was,
+// and a program's keys cannot add fields to the mapping. A line Elasticsearch
+// would refuse as a whole is left a message only: nested deeper than the
+// flattened field allows, or with a key twice in one object. So is one too
+// long to be worth taking apart.
+const (
+	jsonMaxBytes = 64 << 10
+	jsonMaxDepth = 20 // the flattened field's depth_limit
+)
+
+// jsonFields is the line as fields, or nil if it is not a JSON object that
+// fits.
+func jsonFields(line string) json.RawMessage {
+	s := strings.TrimSpace(line)
+	if len(s) < 2 || len(s) > jsonMaxBytes || s[0] != '{' || s[len(s)-1] != '}' || !objectFits(s) {
+		return nil
+	}
+	return json.RawMessage(s)
+}
+
+// objectFits reports whether s is one JSON object, nested at most
+// jsonMaxDepth deep, with no key twice in an object.
+func objectFits(s string) bool {
+	type frame struct {
+		keys      map[string]struct{} // nil in an array
+		expectKey bool
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var stack []*frame
+	closed := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return closed
+		}
+		if err != nil || closed {
+			return false // not JSON, or something after the object
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.keys != nil && top.expectKey && tok != json.Delim('}') {
+			key, _ := tok.(string) // where a key is due, the decoder gives a string or the end
+			if _, twice := top.keys[key]; twice {
+				return false
+			}
+			top.keys[key], top.expectKey = struct{}{}, false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'), json.Delim('['):
+			if len(stack) == jsonMaxDepth {
+				return false
+			}
+			f := &frame{}
+			if tok == json.Delim('{') {
+				f.keys, f.expectKey = map[string]struct{}{}, true
+			}
+			stack = append(stack, f)
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				closed = true
+			} else if p := stack[len(stack)-1]; p.keys != nil {
+				p.expectKey = true // the value of a key ended
+			}
+		default: // a value
+			if top != nil && top.keys != nil {
+				top.expectKey = true
+			}
+		}
+	}
 }
 
 type eventDoc struct {
@@ -206,7 +288,15 @@ func logMappings() map[string]any {
 		"inode":   map[string]any{"type": "unsigned_long"}, "head": map[string]any{"type": "unsigned_long"},
 		"offset": map[string]any{"type": "long"}, "parts": map[string]any{"type": "integer"},
 		"truncated": map[string]any{"type": "boolean"},
+		"fields":    jsonFieldsMapping(),
 	}
+}
+
+// jsonFieldsMapping is the field a JSON line's keys go to. A value longer
+// than ignore_above stays in the document but is not searchable; without it
+// one too long for a term would cost the whole line.
+func jsonFieldsMapping() map[string]any {
+	return map[string]any{"type": "flattened", "depth_limit": jsonMaxDepth, "ignore_above": 4096}
 }
 
 func eventMappings(urgent bool) map[string]any {

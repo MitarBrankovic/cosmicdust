@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,4 +118,97 @@ func TestIntegrationElasticsearch(t *testing.T) {
 		}
 	}
 	t.Logf("Elasticsearch %s: %d streams, %d bulks", version, len(streams), x.Stats.Bulks.Load())
+}
+
+// JSON lines against a real Elasticsearch: their keys are searchable, in a
+// new stream and in one made before the field existed; a line the flattened
+// field would refuse - a key twice, too deep - and one with a value too long
+// to be a term are still indexed, every one of them.
+func TestIntegrationJSONFields(t *testing.T) {
+	skip := t.Skip
+	if os.Getenv("ES_REQUIRED") != "" {
+		skip = t.Fatal
+	}
+	addr := os.Getenv("ES_ADDRESS")
+	if addr == "" {
+		skip("ES_ADDRESS not set")
+	}
+	ctx := context.Background()
+	client, err := es.New(addr, es.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Version(ctx); err != nil {
+		skip("no Elasticsearch at", addr, err)
+	}
+	prefix := fmt.Sprintf("itj%d", time.Now().UnixNano()%1_000_000)
+	t.Cleanup(func() {
+		_ = client.DeleteDataStreams(ctx, prefix+"-*")
+		_ = client.DeleteIndexTemplates(ctx, prefix+"-*")
+	})
+
+	// A stream from before: its template had no fields.
+	old := logMappings()
+	delete(old, "fields")
+	if err := client.PutIndexTemplate(ctx, prefix+"-logs",
+		template(StreamPattern(prefix, api.TableLogs), 24*time.Hour, 0, old)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CreateDataStream(ctx, StreamName(prefix, api.TableLogs, "legacy")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	root := filepath.Join(dir, "archive")
+	l, err := ledger.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	x := New(client, l, nil, root, Options{Prefix: prefix, Retention: configs.DefaultRetention(), Replicas: 0,
+		Log: slog.New(slog.DiscardHandler)})
+	lines := []string{
+		`{"level":"error","msg":"disk full","req":{"path":"/a","ms":12}}`,
+		`{"level":"info","msg":"up"}`,
+		`{"level":"error","level":"twice"}`,
+		nested(jsonMaxDepth + 1),
+		`{"level":"warn","blob":"` + strings.Repeat("z", 5000) + `"}`,
+		`plain text`,
+	}
+	for _, app := range []string{"legacy", "fresh"} {
+		rows := make([]store.LogRow, len(lines))
+		for i, line := range lines {
+			rows[i] = store.LogRow{TS: t0.Add(time.Duration(i)), ReadAt: t0, Node: "n1", App: app, ContainerID: "c1",
+				Stream: "stdout", Source: "file-raw", Line: line, Inode: 7, Head: 8, Offset: int64(i) * 100}
+		}
+		rel := archive.Path(api.TableLogs, app, "dt=2026-10-29/hour=08", "n1-"+app+".parquet")
+		writeParquet(t, filepath.Join(root, rel), rows)
+		_ = l.Archived("node=n1/logs/dt=2026-10-29/hour=08/"+app+".parquet", []string{rel})
+	}
+	if err := x.round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Refresh(ctx, prefix+"-*"); err != nil {
+		t.Fatal(err)
+	}
+	if x.Stats.Refused.Load() != 0 {
+		t.Fatalf("Elasticsearch refused %d documents", x.Stats.Refused.Load())
+	}
+	for _, app := range []string{"legacy", "fresh"} {
+		stream := StreamName(prefix, api.TableLogs, app)
+		for query, want := range map[string]int64{
+			"":                     int64(len(lines)),
+			"fields.level:error":   1,
+			`fields.req.path:"/a"`: 1,
+			"fields.level:warn":    1,
+			`message:"disk full"`:  1,
+			`message:"plain"`:      1,
+			"fields.level:twice":   0,
+			`fields.blob:z*`:       0, // longer than ignore_above: kept, not searchable
+		} {
+			if got, err := client.Count(ctx, stream, query); err != nil || got != want {
+				t.Errorf("%s %q: %d, %v; want %d", app, query, got, err, want)
+			}
+		}
+	}
 }
