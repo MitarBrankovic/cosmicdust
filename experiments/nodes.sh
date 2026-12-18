@@ -30,9 +30,15 @@
 #            records each drop; every line must be either there or recorded
 #   block    the same, with the agent told to stop reading instead: once the
 #            server is back, every line must be there
+#   overload the index stops taking anything for the middle half of the load
+#            (its Elasticsearch is paused), and the server lets at most
+#            OVERLOAD_BACKLOG wait for it: past that it answers the nodes
+#            busy, and they keep what they wrote until it asks for more
+#   overload_off  the same without the limit: the server takes everything,
+#            and the wait is on its own disk
 
 : "${SCENARIOS:=steady,outage,churn,dockerd,dockerkill}"
-: "${ADVERSE:=narrow,burst,evict,block}"
+: "${ADVERSE:=narrow,burst,evict,block,overload,overload_off}"
 : "${NODES:=1,3,5,10}"
 
 # units_of lists the runs of a round over some scenarios: "<nodes> <scenario>".
@@ -243,12 +249,64 @@ after_block() {
 	after_evict
 }
 
+# An index that stops: the server's backlog limit is the difference between
+# the two scenarios.
+setup_overload() { SERVER_ENV=("MAX_BACKLOG=$OVERLOAD_BACKLOG"); }
+setup_overload_off() { SERVER_ENV=(MAX_BACKLOG=0); }
+
+# From before the first line until every line is searchable, what waits:
+# at the server for its archive and its index, at the nodes for the server.
+before_overload() {
+	[ "$ES_ADDRESS" = "http://127.0.0.1:$ES_PORT" ] && docker ps --format '{{.Names}}' | grep -qx "$ES_NAME" ||
+		die "overload pauses the Elasticsearch: it has to be the one the experiments started, not ES_ADDRESS"
+	backlog_watch "$K" "$RUN/backlog.csv" &
+	WATCH_PID=$!
+}
+
+during_overload() {
+	local quarter=$((DURATION / 4)) half=$((DURATION / 2)) paused
+	sleep "$quarter"
+	docker pause "$ES_NAME" >/dev/null
+	paused=$(date +%s.%N)
+	sleep "$half"
+	docker unpause "$ES_NAME" >/dev/null
+	emit stall_s "$(since "$paused")"
+	sleep $((DURATION - quarter - half))
+}
+
+after_overload() {
+	local server agents busy_s
+	kill "$WATCH_PID" 2>/dev/null || true
+	wait "$WATCH_PID" 2>/dev/null || true
+	read -r server agents busy_s < <(awk -F, 'NR > 1 { if ($2 + 0 > s) s = $2 + 0; if ($4 + 0 > a) a = $4 + 0
+		if ($3 + 0 == 1) b++ } END { printf "%.2f %.2f %d\n", s / 1e6, a / 1e6, b }' "$RUN/backlog.csv")
+	emit server_backlog_mb_max "$server"
+	emit agents_backlog_mb_max "$agents"
+	emit server_busy_s "$busy_s"
+	emit busy_answers "$(agents_sum "$K" 'cosmicdust_agent_sync_files_total{result="busy"}')"
+}
+
+before_overload_off() { before_overload; }
+during_overload_off() { during_overload; }
+after_overload_off() { after_overload; }
+
+# backlog_watch writes, every second, what waits at the server and at the
+# nodes: time,server backlog bytes,server busy (0 or 1),agents' unsynced bytes
+backlog_watch() { # <k> <file>
+	echo "time,server_backlog_bytes,server_busy,agents_backlog_bytes" >"$2"
+	while :; do
+		printf '%s,%s,%s,%s\n' "$(date +%s.%N)" "$(server_metric cosmicdust_server_backlog_bytes)" \
+			"$(server_metric cosmicdust_server_busy)" "$(agents_sum "$1" cosmicdust_agent_sync_backlog_bytes)" >>"$2"
+		sleep 1
+	done
+}
+
 # nodes_run is one run of a scenario with k nodes.
 nodes_run() { # <k> <scenario> <round> [experiment]
 	K=$1
 	local scenario=$2 count=$((RATE * DURATION)) nodes=() i from to before after settle failed=0
 	local expected=$((K * CONTAINERS * count))
-	EXTRA=0 NODE_ARGS=() ALSO='' ALSO_LINES=0 MAY_DROP='' MAY_MISS=0
+	EXTRA=0 NODE_ARGS=() SERVER_ENV=() ALSO='' ALSO_LINES=0 MAY_DROP='' MAY_MISS=0
 	begin "${4:-nodes}" "$K" "$scenario" "$3"
 	log "$EXPERIMENT: $scenario, $K node(s), round $3: $((K * CONTAINERS * RATE)) lines/s for $DURATION s"
 

@@ -24,8 +24,9 @@
 #            away, agents killed, Docker stopped or killed and started
 #            again (nodes.sh)
 #   adverse  the same system where things are hard for a node: a narrow link
-#            that loses packets, a burst of lines, a full store (nodes.sh;
-#            ADVERSE, LINK_MBIT, LINK_RTT, LINK_LOSS, BURST_X, STORE_QUOTA)
+#            that loses packets, a burst of lines, a full store, a server
+#            whose index stops (nodes.sh; ADVERSE, LINK_MBIT, LINK_RTT,
+#            LINK_LOSS, BURST_X, STORE_QUOTA, OVERLOAD_BACKLOG)
 #   compare  the agent against Fluent Bit and Vector on one node, each under
 #            the same limits (collectors.sh; CASES, SUBJECTS)
 #   ceiling  the agent under growing loads (collectors.sh; LOADS)
@@ -119,7 +120,7 @@ trap 'exit 130' INT TERM
 	echo "rounds: $ROUNDS; experiments: $EXPERIMENTS"
 	echo "transport: $TRANSPORT$([ "$TRANSPORT" != nats ] || nats-server --version | sed 's/^/, /')"
 	echo "nodes: scenarios $SCENARIOS; sizes $NODES; per node $CONTAINERS generators x $RATE lines/s for $DURATION s; $NODE_CPUS CPU, $NODE_MEM"
-	echo "adverse: scenarios $ADVERSE; link $LINK_MBIT Mbit/s, round trip $LINK_RTT ms, loss $LINK_LOSS %; burst x$BURST_X; store quota $STORE_QUOTA"
+	echo "adverse: scenarios $ADVERSE; link $LINK_MBIT Mbit/s, round trip $LINK_RTT ms, loss $LINK_LOSS %; burst x$BURST_X; store quota $STORE_QUOTA; overload backlog $OVERLOAD_BACKLOG"
 	echo "compare: cases $CASES; collectors $SUBJECTS ($FLUENT_BIT_IMAGE, $VECTOR_IMAGE)"
 	echo "ceiling: loads $LOADS for $LOAD_SECONDS s; the agent under $CEILING_CPUS CPU"
 	echo "compress: logs $(compress_logs | awk '{ printf "%s%s", sep, $0; sep = ", " }'); files of $FILE_SECONDS s; $COMPRESS_CONTAINERS generators x $COMPRESS_RATE lines/s"
