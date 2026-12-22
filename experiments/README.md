@@ -56,10 +56,13 @@ The same runs, with scenarios of what a node at the edge has to live with:
 | `burst` | for the middle third of the load, `BURST_X` times as many lines |
 | `evict` | the server is away for the whole load and the agent's store may hold `STORE_QUOTA`: the agent drops its oldest logs for room and records every drop |
 | `block` | the same, with the agent told to stop reading instead of dropping |
+| `overload` | for the middle half of the load the server's index takes nothing (its Elasticsearch is paused), and the server lets at most `OVERLOAD_BACKLOG` wait for it: past that it answers the nodes busy, and they keep what they wrote until it asks for more |
+| `overload_off` | the same, without the limit: the server takes everything and the wait is on its own disk |
 
 The link is shaped inside the node, with netem, and only for what goes to the server and comes from it. In `evict`
 a run is right when every line is either there once or among the lines the agents say they dropped; in `block`,
-when every line is there once.
+when every line is there once. In `overload` and `overload_off` every line must be there once, and what waits where
+is watched every second (`backlog.csv` of the run).
 
 ### compare and ceiling
 
@@ -181,6 +184,9 @@ in `away`, those are missing by design, and the run says how many.
 | `link_mb`, `link_lost_pct` | `narrow` | what the narrow links carried to the server, and the share of the packets they lost, counted on what comes back from it: on the way out the queue is handed several segments as one packet and counts the loss of all of them once |
 | `lines_dropped`, `dropped_pct` | `evict`, `block` | lines the agents dropped for room, as they count them, and their share of the lines written |
 | `store_full_times` | `evict`, `block` | how many times an agent stopped reading because its store was full |
+| `stall_s` | `overload`, `overload_off` | seconds the index took nothing |
+| `server_backlog_mb_max`, `agents_backlog_mb_max` | `overload`, `overload_off` | the most that waited at the server for its archive and index, and at all the nodes together for the server, in MB |
+| `server_busy_s`, `busy_answers` | `overload`, `overload_off` | seconds the server answered every new upload busy, and the files it answered so, as the agents count them |
 | `collector_cpu_pct` | `compare`, `ceiling` | CPU of the collector while the generators wrote (with quiet containers: for the length of the case), in percent of one core |
 | `collector_anon_mb`, `collector_peak_mb` | `compare`, `ceiling` | its anonymous memory at the end of the load; its memory at its largest, the page cache it was charged with included |
 | `runtime_cpu_pct`, `generators_cpu_pct` | `compare`, `ceiling` | CPU of the node's runtime meanwhile (dockerd, containerd and their shims), and of the generators |
@@ -241,10 +247,11 @@ outcome is not a matter of timing.
 | `OUTAGE_AFTER` | a quarter of `DURATION` | `outage`, `narrow`: seconds of load before the server goes away |
 | `TRANSPORT` | `grpc` | how the nodes send: `grpc`, or `nats` through a `nats-server` started with the server, on `NATS_PORT` (`14222`) |
 | `NODES_NAME` | `cosmicdust-node` | what the nodes' containers are named after; with the ports, what a second session on the same machine sets apart |
-| `ADVERSE` | `narrow,burst,evict,block` | `adverse`: the scenarios |
+| `ADVERSE` | `narrow,burst,evict,block,overload,overload_off` | `adverse`: the scenarios |
 | `LINK_MBIT`, `LINK_RTT`, `LINK_LOSS` | `1`, `100`, `5` | `narrow`: the link's megabits per second, round trip in milliseconds, and percent of the packets lost |
 | `BURST_X` | `5` | `burst`: how many times the load |
 | `STORE_QUOTA` | `512KiB`, with `REPLAY` `1MiB` | `evict`, `block`: the most an agent's store may hold; less than what a node's load takes |
+| `OVERLOAD_BACKLOG` | `256KiB` | `overload`: what the server lets wait for its index before it answers busy; less than the load brings while the index stops |
 | `CASES` | all seven | `compare`: the cases, space separated; a case can also be written `<containers>x<lines per second>` |
 | `SUBJECTS` | `agent fluent-bit vector` | `compare`: the collectors |
 | `FLUENT_BIT_IMAGE`, `VECTOR_IMAGE` | `fluent/fluent-bit:5.1.2`, `timberio/vector:0.58.0-debian` | their images |

@@ -30,7 +30,7 @@ func newMetrics(reg prometheus.Registerer, lag func() float64) (*metrics, error)
 		uploadSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "cosmicdust_agent", Subsystem: "sync",
 			Name: "upload_seconds", Help: "Time one file took to be answered.", Buckets: buckets}),
 		files: prometheus.NewCounterVec(prometheus.CounterOpts(opts("files_total",
-			"Files answered by the control plane, by answer: stored, duplicate (stored before) or rejected.")), []string{"result"}),
+			"Files answered by the control plane, by answer: stored, duplicate (stored before), rejected, or busy (the control plane asked the node to wait; the round ended).")), []string{"result"}),
 		bytes: prometheus.NewCounter(prometheus.CounterOpts(opts("bytes_total", "Bytes of the files stored."))),
 		failures: prometheus.NewCounter(prometheus.CounterOpts(opts("failures_total",
 			"Uploads that did not reach an answer; each ends its round."))),
@@ -39,7 +39,7 @@ func newMetrics(reg prometheus.Registerer, lag func() float64) (*metrics, error)
 		backlogFiles: prometheus.NewGauge(prometheus.GaugeOpts(opts("backlog_files", "Files left unsynced by the last round."))),
 		backlogBytes: prometheus.NewGauge(prometheus.GaugeOpts(opts("backlog_bytes", "Their bytes."))),
 	}
-	for _, r := range []string{"stored", "duplicate", "rejected"} {
+	for _, r := range []string{"stored", "duplicate", "rejected", "busy"} {
 		m.files.WithLabelValues(r)
 	}
 	lagGauge := prometheus.NewGaugeFunc(prometheus.GaugeOpts(opts("lag_seconds",
@@ -50,6 +50,7 @@ func newMetrics(reg prometheus.Registerer, lag func() float64) (*metrics, error)
 
 type urgentMetrics struct {
 	result  *prometheus.CounterVec
+	busy    prometheus.Counter
 	latency prometheus.Histogram
 }
 
@@ -58,6 +59,8 @@ func newUrgentMetrics(reg prometheus.Registerer) (*urgentMetrics, error) {
 		result: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "cosmicdust_agent", Subsystem: "sync", Name: "urgent_total",
 			Help: "Urgent events, by result: stored, duplicate, rejected, failed (given up after waiting too long), dropped (queue full), or stopped (an exit Docker was asked for, not sent)."},
 			[]string{"result"}),
+		busy: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "cosmicdust_agent", Subsystem: "sync", Name: "urgent_busy_total",
+			Help: "Attempts to send an urgent event that the control plane answered busy; the event waited and went again."}),
 		latency: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "cosmicdust_agent", Subsystem: "sync",
 			Name: "urgent_latency_seconds", Help: "From the runtime's time of an urgent event to its answer.",
 			Buckets: []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 300, 600}}),
@@ -65,7 +68,7 @@ func newUrgentMetrics(reg prometheus.Registerer) (*urgentMetrics, error) {
 	for _, r := range []string{"stored", "duplicate", "rejected", "failed", "dropped", "stopped"} {
 		m.result.WithLabelValues(r)
 	}
-	return m, register(reg, m.result, m.latency)
+	return m, register(reg, m.result, m.busy, m.latency)
 }
 
 func register(reg prometheus.Registerer, cs ...prometheus.Collector) error {

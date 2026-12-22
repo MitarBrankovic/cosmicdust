@@ -171,10 +171,26 @@ The server is configured from the environment.
 | `CLEANUP_EVERY` | `1h` | how often the archive is swept for expired hours |
 | `DEDUP_WINDOW` | `7d` | how long a received file is remembered, to recognise it when a node sends it again |
 | `COMPACT_AFTER`, `COMPACT_EVERY` | `2h`, `10m` | merge an application's hour of the archive into one file once it ended this long ago and is all indexed; look this often (`0`: never) |
+| `MAX_UPLOADS` | `64` | uploads in progress at once; more are answered busy (`0`: no limit) |
+| `MAX_BACKLOG` | `1GiB` | bytes waiting for the archive and the index; at it new uploads are answered busy, under three quarters of it they are taken again (`0`: no limit) |
+| `MIN_FREE_DISK` | `1GiB` | free space the data directory keeps; under it new uploads and urgent events are answered busy (`0`: no limit) |
+| `BUSY_RETRY` | `5s` | how long a node answered busy is asked to wait |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 A received file that is not a Parquet file of its table goes to `quarantine/` instead of holding up the files behind
 it.
+
+### Backpressure
+
+When the server has more to do than it allows, it answers a new upload busy, with the time to come back
+(`BUSY_RETRY`), instead of taking it. The node keeps the file and offers it again after that time, plus up to half
+again so that nodes refused together do not return together; meanwhile its files wait in its store, within
+`-store-quota` and under `-when-full`. Uploads already under way finish, and a file the server already has is still
+answered as a duplicate. Urgent events are refused only when the disk is nearly full. A node that does not know the
+answer sees a refusal and sends the file again at its next round.
+
+Without `MAX_BACKLOG` the archive absorbs what the index cannot take yet, until `MIN_FREE_DISK`; with it the wait moves
+to the nodes, which then drop or hold their own data as `-when-full` says.
 
 ### Retention
 
@@ -190,7 +206,9 @@ The agent's own metrics are `cosmicdust_agent_*`, on `/metrics` of `-listen`.
 
 The server's are `cosmicdust_server_*`, on `/metrics` of `HTTP_ADDRESS`: what arrived, what waits for the archive and
 the index (`cosmicdust_server_archive_backlog_files`, `cosmicdust_server_index_backlog_files`), documents by outcome,
-and `cosmicdust_server_elasticsearch_up`.
+`cosmicdust_server_elasticsearch_up`, and the backpressure: `cosmicdust_server_busy`,
+`cosmicdust_server_backlog_bytes`, `cosmicdust_server_disk_free_bytes` and `cosmicdust_server_uploads_busy_total` by
+reason. On a node, `cosmicdust_agent_sync_files_total{result="busy"}` counts the busy answers.
 
 ## Embedding the agent
 

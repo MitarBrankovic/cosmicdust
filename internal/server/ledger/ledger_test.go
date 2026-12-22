@@ -133,3 +133,32 @@ func TestCompactionKeepsTheWork(t *testing.T) {
 	_ = l.Close()
 	check(open(t, dir), "new/waiting", "after")
 }
+
+// WaitingBytes counts the received files the archive has not taken yet, the
+// same after a restart and a compaction; a file received again with other
+// content before it was archived counts once.
+func TestWaitingBytes(t *testing.T) {
+	dir := t.TempDir()
+	l := open(t, dir)
+	must(t, l.Received(Received{File: "a", ID: FileID{Size: 10, CRC: 1}}))
+	must(t, l.Received(Received{File: "b", ID: FileID{Size: 20, CRC: 2}}))
+	must(t, l.Received(Received{File: "b", ID: FileID{Size: 25, CRC: 3}}))
+	if got := l.WaitingBytes(); got != 35 {
+		t.Fatalf("waiting %d, want 35", got)
+	}
+	must(t, l.Archived("a", []string{"x/a"}))
+	must(t, l.Archived("a", nil)) // twice: counted once
+	if got := l.WaitingBytes(); got != 25 {
+		t.Fatalf("waiting after the archive %d, want 25", got)
+	}
+	_ = l.Close()
+	l2 := open(t, dir)
+	if got := l2.WaitingBytes(); got != 25 {
+		t.Fatalf("waiting after a restart %d, want 25", got)
+	}
+	must(t, l2.Compact(time.Now().Add(time.Hour)))
+	_ = l2.Close()
+	if got := open(t, dir).WaitingBytes(); got != 25 {
+		t.Fatalf("waiting after a compaction %d, want 25", got)
+	}
+}

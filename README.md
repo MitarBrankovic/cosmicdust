@@ -26,6 +26,7 @@ It is built for nodes with little CPU and memory to spare, on links that are slo
   hours;
 - every line is stored and indexed once, however many times it had to be sent;
 - the agent's cost is bounded: one process, a soft memory limit, a disk quota, a rate limit for the link;
+- a server with more to do than it allows answers busy, and the nodes keep their data until it asks for more;
 - when the disk does fill, the agent records what it dropped instead of stopping.
 
 ## Quick start

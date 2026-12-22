@@ -37,13 +37,27 @@ type Spool struct {
 	now     func() time.Time
 	sync    func(*os.File) error // fsync; tests that are not about durability skip it
 	emptyAt int64                // a spool the indexer has finished with is emptied past this size
+	admit   Admission
 
 	Stats Stats
+}
+
+// Admission decides whether an urgent event may come in (admission.Gate).
+type Admission interface {
+	Event() (ok bool, reason string, retryAfter time.Duration)
+}
+
+// SetAdmission makes every new event ask a; without it every event is taken.
+func (s *Spool) SetAdmission(a Admission) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.admit = a
 }
 
 // Stats counts the events the spool took.
 type Stats struct {
 	Events, Duplicates, Refused atomic.Int64
+	Busy                        atomic.Int64 // refused by the admission
 }
 
 // defaultEmptyAt is the size past which a spool the indexer has finished with is
@@ -109,6 +123,12 @@ func (s *Spool) Add(e *api.Event) *api.Ack {
 	if _, ok := s.recent[k]; ok {
 		s.Stats.Duplicates.Add(1)
 		return &api.Ack{Ok: true, Duplicate: true}
+	}
+	if s.admit != nil {
+		if ok, reason, after := s.admit.Event(); !ok {
+			s.Stats.Busy.Add(1)
+			return &api.Ack{Busy: true, RetryAfterMs: after.Milliseconds(), Error: "busy: " + reason}
+		}
 	}
 	b, err := json.Marshal(Spooled{ReceivedAt: now.UnixNano(), Event: e})
 	if err != nil {

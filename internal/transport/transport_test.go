@@ -189,6 +189,30 @@ func exercise(t *testing.T, tr cosmicdust.Transport, r *servertest.Receiver, res
 	if r.Stats.Events.Load() != 1 {
 		t.Errorf("events stored %d", r.Stats.Events.Load())
 	}
+
+	// A busy receiver is an answer with a time to come back, for a file and
+	// for an event; nothing is sent, and afterwards both go through.
+	r.SetBusy(7 * time.Second)
+	ref4 := storeFile(t, root, "part-4.parquet", data[:2000])
+	if ack := upload(t, tr, root, ref4); ack.Status != cosmicdust.AckBusy || ack.RetryAfter != 7*time.Second ||
+		ack.Reason == "" || ack.Stored() {
+		t.Fatalf("upload while busy %+v", ack)
+	}
+	e2 := e
+	e2.ContainerID = "c2"
+	if ack, err := tr.Urgent(ctx, e2); err != nil || ack.Status != cosmicdust.AckBusy || ack.RetryAfter != 7*time.Second {
+		t.Fatalf("urgent while busy %+v %v", ack, err)
+	}
+	if r.Has("n1", ref4.Path) || r.Stats.Events.Load() != 1 {
+		t.Fatal("the busy receiver took something")
+	}
+	r.SetBusy(0)
+	if ack := upload(t, tr, root, ref4); ack.Status != cosmicdust.AckStored {
+		t.Fatalf("upload after busy %+v", ack)
+	}
+	if ack, err := tr.Urgent(ctx, e2); err != nil || ack.Status != cosmicdust.AckStored {
+		t.Fatalf("urgent after busy %+v %v", ack, err)
+	}
 }
 
 func TestGRPC(t *testing.T) {

@@ -235,6 +235,82 @@ func TestRefusedFileDoesNotBlock(t *testing.T) {
 	}
 }
 
+// A busy control plane ends the round like a failure, but it is an answer:
+// the files stay unsynced, nothing counts as failed, and the round says how
+// long the control plane asked to wait.
+func TestBusyEndsTheRound(t *testing.T) {
+	s, tr := newStore(3, time.Now()), newTransport()
+	tr.answer = func(ref cosmicdust.FileRef, n int) (cosmicdust.Ack, error) {
+		if ref.Path == s.files[1].Path && n == 1 {
+			return cosmicdust.Ack{Status: cosmicdust.AckBusy, Reason: "busy: backlog", RetryAfter: 7 * time.Second}, nil
+		}
+		return cosmicdust.Ack{Status: cosmicdust.AckStored}, nil
+	}
+	e := engine(t, s, tr, prometheus.NewRegistry())
+	var be busyError
+	if err := e.round(context.Background()); !errors.As(err, &be) || be.after != 7*time.Second {
+		t.Fatalf("round: %v", err)
+	}
+	if left := s.unsynced(); !slices.Equal(left, []string{s.files[1].Path, s.files[2].Path}) {
+		t.Fatalf("unsynced %v", left)
+	}
+	if tr.uploads[s.files[2].Path] != 0 {
+		t.Fatal("the round went on after the busy answer")
+	}
+	if busy, failed := testutil.ToFloat64(e.m.files.WithLabelValues("busy")), testutil.ToFloat64(e.m.failures); busy != 1 || failed != 0 {
+		t.Errorf("busy %v, failures %v", busy, failed)
+	}
+	if err := e.round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left := s.unsynced(); len(left) != 0 {
+		t.Fatalf("unsynced after the control plane took files again: %v", left)
+	}
+}
+
+// The wait after a busy answer is at least what was asked, within limits,
+// and at most half again.
+func TestSpread(t *testing.T) {
+	for _, c := range []struct{ asked, lo time.Duration }{
+		{7 * time.Second, 7 * time.Second},
+		{0, busyDefault},
+		{time.Millisecond, busyMin},
+		{time.Hour, busyMax},
+	} {
+		for range 200 {
+			if d := spread(c.asked); d < c.lo || d > c.lo*3/2 {
+				t.Fatalf("spread(%v) = %v, want within [%v, %v]", c.asked, d, c.lo, c.lo*3/2)
+			}
+		}
+	}
+}
+
+// Run waits as long as a busy control plane asks, without a backoff, and
+// then sends.
+func TestRunWaitsWhileBusy(t *testing.T) {
+	s, tr := newStore(2, time.Now()), newTransport()
+	var calls atomic.Int32
+	tr.answer = func(cosmicdust.FileRef, int) (cosmicdust.Ack, error) {
+		if calls.Add(1) == 1 {
+			return cosmicdust.Ack{Status: cosmicdust.AckBusy, RetryAfter: time.Second}, nil
+		}
+		return cosmicdust.Ack{Status: cosmicdust.AckStored}, nil
+	}
+	e := engine(t, s, tr, prometheus.NewRegistry())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- e.Run(ctx) }()
+	waitUntil(t, func() bool { return len(s.unsynced()) == 0 })
+	if took := time.Since(start); took < time.Second {
+		t.Fatalf("sent after %v, before the second the control plane asked for", took)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A file being merged, or gone since the listing, is left for later.
 func TestClaimedOrGoneFilesWait(t *testing.T) {
 	s, tr := newStore(3, time.Now()), newTransport()
@@ -550,5 +626,36 @@ func TestUrgentGivesUpAfterMaxAgeAndDrops(t *testing.T) {
 	u.send(context.Background(), <-u.ch)
 	if got := testutil.ToFloat64(u.m.result.WithLabelValues("failed")); got != 1 || len(tr.urgent) != 5 {
 		t.Fatalf("failed %v after %d attempts, want 1 after 5", got, len(tr.urgent))
+	}
+}
+
+// busyOnce answers the first urgent event busy.
+type busyOnce struct {
+	*fakeTransport
+	n atomic.Int32
+}
+
+func (b *busyOnce) Urgent(ctx context.Context, e cosmicdust.Event) (cosmicdust.Ack, error) {
+	if b.n.Add(1) == 1 {
+		return cosmicdust.Ack{Status: cosmicdust.AckBusy, Reason: "busy: disk", RetryAfter: time.Second}, nil
+	}
+	return b.fakeTransport.Urgent(ctx, e)
+}
+
+// A busy answer to an urgent event is waited out as long as asked, not given
+// up, and the event then goes.
+func TestUrgentWaitsWhileBusy(t *testing.T) {
+	tr := &busyOnce{fakeTransport: newTransport()}
+	u := urgent(t, tr, UrgentOptions{backoff: retry.Backoff{Min: time.Millisecond, Max: time.Millisecond}})
+	start := time.Now()
+	u.send(context.Background(), queued{e: exit("c1", 1, 1), at: start})
+	if took := time.Since(start); took < time.Second {
+		t.Fatalf("sent again after %v, before the second the control plane asked for", took)
+	}
+	if len(tr.urgent) != 1 || tr.urgent[0].ContainerID != "c1" {
+		t.Fatalf("delivered %v", tr.urgent)
+	}
+	if busy, stored := testutil.ToFloat64(u.m.busy), testutil.ToFloat64(u.m.result.WithLabelValues("stored")); busy != 1 || stored != 1 {
+		t.Fatalf("busy %v, stored %v", busy, stored)
 	}
 }

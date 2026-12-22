@@ -57,6 +57,9 @@ EXPERIMENTS = {
             "agent_rss_mb_max": "agent memory, the largest node (MB resident)",
             "dropped_pct": "lines dropped for room, each drop recorded (%)",
             "link_lost_pct": "packets the narrow link lost (%)",
+            "server_backlog_mb_max": "waiting at the server for its archive and index, at most (MB)",
+            "agents_backlog_mb_max": "waiting at the nodes for the server, all nodes together, at most (MB)",
+            "busy_answers": "files the server answered busy",
         },
     },
     "compare": {
