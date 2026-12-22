@@ -36,6 +36,7 @@ type fakeES struct {
 	docs       map[string]map[string]json.RawMessage // stream -> id -> document
 	templates  map[string]bool
 	lifecycles map[string]string
+	mappings   map[string]string // stream -> the last mapping put on it
 	tooMany    int
 	down       bool
 	bulks      int
@@ -43,7 +44,7 @@ type fakeES struct {
 
 func newFakeES() *fakeES {
 	return &fakeES{docs: map[string]map[string]json.RawMessage{}, templates: map[string]bool{},
-		lifecycles: map[string]string{}}
+		lifecycles: map[string]string{}, mappings: map[string]string{}}
 }
 
 func (f *fakeES) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +65,9 @@ func (f *fakeES) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &l)
 		f.lifecycles[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/_data_stream/"), "/_lifecycle")] = l.Retention
+		_, _ = io.WriteString(w, `{"acknowledged":true}`)
+	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/_mapping"):
+		f.mappings[strings.Trim(strings.TrimSuffix(r.URL.Path, "/_mapping"), "/")] = string(body)
 		_, _ = io.WriteString(w, `{"acknowledged":true}`)
 	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/_data_stream/"):
 		name := strings.TrimPrefix(r.URL.Path, "/_data_stream/")

@@ -171,6 +171,14 @@ func (x *Indexer) setup(ctx context.Context) error {
 		if err := x.es.PutLifecycle(ctx, s.Name, retention); err != nil {
 			return fmt.Errorf("retention of %s: %w", s.Name, err)
 		}
+		if strings.HasPrefix(s.Name, x.prefix+"-"+api.TableLogs+"-") {
+			// A stream made before its template had a field gets it in the
+			// indices it has, not only in the next one. Without it the
+			// documents still go in, the field only unsearchable.
+			if err := x.es.PutMapping(ctx, s.Name, map[string]any{"fields": jsonFieldsMapping()}); err != nil {
+				x.log.Warn("cannot add the JSON fields to a stream's mapping", "stream", s.Name, "err", err)
+			}
+		}
 		x.ready[s.Name] = true
 	}
 	return nil

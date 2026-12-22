@@ -65,6 +65,12 @@ The commands to start the server and the agent are in the [README](../README.md#
   ([`deploy/agent/docker-compose.yml`](../deploy/agent/docker-compose.yml)).
 - **Kibana** (<http://localhost:5601> with the compose file of the server) shows what arrives once it has data views
   for `cosmicdust-logs-*`, `cosmicdust-events-*` and `cosmicdust-urgent`, with `@timestamp` as the time field.
+- **A line that is a JSON object** - what a program writes when it logs in JSON, in a container or in a plain file -
+  is searchable by its keys as well: `fields.level: error`, `fields.req.path: "/a"`. The line stays the `message` as
+  it was; its keys go to one `flattened` field, so no program can add fields to the mapping. A line Elasticsearch
+  would refuse as fields (a key twice in an object, nested more than 20 deep) and one over 64 KiB are a message only;
+  a value over 4,096 characters is kept but not searchable. Streams made before the field existed get it when the
+  server starts.
 - **NATS instead of gRPC:** start the server's compose file with `NATS_ADDRESS=nats:4222` and `--profile nats`, and
   give the agent `-sync-url nats://<server>:4222`.
 - **The files on the node** are under `<data-dir>/store/{logs,events}/dt=…/hour=…/` and readable with anything that
