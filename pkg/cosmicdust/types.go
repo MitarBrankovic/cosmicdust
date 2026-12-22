@@ -9,7 +9,15 @@ import (
 const (
 	RuntimeDocker     = "docker"
 	RuntimeContainerd = "containerd"
+
+	// RuntimeFile is no runtime: a plain log file the agent was told to
+	// follow, kept as if it were a running container.
+	RuntimeFile = "file"
 )
+
+// LogFormatRaw is the log format of a plain file: one line, one message, as
+// written.
+const LogFormatRaw = "raw"
 
 // State is the container state the agent derives from events and
 // reconciliation. It is smaller than what a runtime reports: these are the

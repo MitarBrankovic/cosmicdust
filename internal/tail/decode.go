@@ -203,3 +203,28 @@ func (d *criDecoder) decode(raw []byte, at cosmicdust.Position, arena *[]byte) (
 	m, ok := d.add(stream, t, arena, mark, final, at)
 	return m, ok, nil
 }
+
+// rawDecoder reads a plain file: every line is one message, its text as
+// written, without the newline and a carriage return before it. A plain line
+// says nothing of when it was written, so its time is when it was read;
+// nothing is pending between lines.
+type rawDecoder struct {
+	limit int // longest message kept; 0 means no limit
+	now   func() time.Time
+}
+
+func (d *rawDecoder) decode(raw []byte, at cosmicdust.Position, arena *[]byte) (message, bool, error) {
+	raw = bytes.TrimSuffix(raw, []byte{'\r'})
+	m := message{stream: "stdout", time: d.now(), start: at, parts: 1}
+	if d.limit > 0 && len(raw) > d.limit {
+		raw, m.truncated = raw[:d.limit], true
+	}
+	mark := len(*arena)
+	*arena = append(*arena, raw...)
+	m.text = (*arena)[mark:]
+	return m, true, nil
+}
+
+func (d *rawDecoder) oldestPending() (cosmicdust.Position, bool) { return cosmicdust.Position{}, false }
+
+func (d *rawDecoder) reset() {}
